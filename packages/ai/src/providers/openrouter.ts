@@ -110,8 +110,9 @@ const protocol = Protocol.extend(OpenAIChat.protocol, {
   id: "openrouter-chat",
   // `promptCacheKey` is never sent; OpenRouter takes `prompt_cache_key` from the request's affinity.
   nativeKeys: [...Object.keys(Options.fields), "promptCacheKey"],
-  from: (request) =>
-    OpenAIChat.fromRequest(request, {
+  from: (request) => {
+    const metadataKey = request.model.api.metadataKey ?? request.model.provider
+    return OpenAIChat.fromRequest(request, {
       cacheControl: cacheControl(),
       assistant: (source, message) => {
         if (message.role !== "assistant") return message
@@ -120,15 +121,24 @@ const protocol = Protocol.extend(OpenAIChat.protocol, {
           .map((part) => part.text)
           .join("")
         const reasoningDetails = Array.isArray(message.reasoning_details) ? message.reasoning_details : undefined
+        // A catalog `interleaved.field` of `reasoning_content` makes lowering keep the replay text in
+        // `reasoning_content` and drop `reasoning_details` (replaysStructured is false). The source still
+        // carries structured details, so this is a continuation: forward the text as OpenRouter's scalar
+        // `reasoning` field instead of dropping both. Plain scalar reasoning with no source details stays omitted.
+        const carriesDetails = source.content.some(
+          (part) => part.type === "reasoning" && Array.isArray(part.native?.[metadataKey]?.reasoningDetails),
+        )
         return {
           ...message,
           reasoning_content: undefined,
           reasoning_text: undefined,
-          reasoning: reasoning && reasoningDetails && reasoningDetails.length > 0 ? reasoning : undefined,
+          reasoning:
+            reasoning && ((reasoningDetails && reasoningDetails.length > 0) || carriesDetails) ? reasoning : undefined,
           reasoning_details: reasoningDetails,
         }
       },
-    }).pipe(Effect.map((body) => bodyOptions(body, request.native, request.maxTokens))),
+    }).pipe(Effect.map((body) => bodyOptions(body, request.native, request.maxTokens)))
+  },
 })
 
 // OpenRouter forwards `reasoning.max_tokens` as the upstream thinking budget. Upstreams such as Anthropic and Alibaba

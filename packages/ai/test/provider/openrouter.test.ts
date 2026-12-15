@@ -635,6 +635,44 @@ describe("OpenRouter", () => {
     }),
   )
 
+  it.effect("replays reasoning when the model declares a scalar reasoning field but the source carried details", () =>
+    Effect.gen(function* () {
+      const details = [
+        { type: "reasoning.text", text: "Think", index: 0 },
+      ]
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: languageModel({
+            ...OpenRouter.openrouter({ apiKey: "test-key" }).model("thinkingmachines/inkling-2-small"),
+            compatibility: { reasoningField: "reasoning_content" },
+          }),
+          cache: "none",
+          messages: [
+            Message.assistant([
+              {
+                type: "reasoning",
+                text: "Thinking",
+                native: { openrouter: { reasoningField: "reasoning", reasoningDetails: details } },
+              },
+              { type: "text", text: "Hello" },
+            ]),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages).toEqual([
+        {
+          role: "assistant",
+          content: "Hello",
+          reasoning: "Thinking",
+          reasoning_content: undefined,
+          reasoning_details: undefined,
+          reasoning_text: undefined,
+        },
+      ])
+    }),
+  )
+
   it.effect("omits scalar reasoning without continuation details", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
