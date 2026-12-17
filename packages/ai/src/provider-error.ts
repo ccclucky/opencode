@@ -75,6 +75,9 @@ const mediaLimitPatterns = [
   /\bat most \d+ (?:new )?(?:image|pdf|video|audio)(?:s|\(s\))?\b(?!\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?|tokens?))/i,
   /\b(?:images?|pdfs?|videos?|audios?) exceed(?:s|ed)? the api limit\b/i,
   /\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b/i,
+  // NVIDIA's gateway reports a per-model image-count cap with this catch-all 422
+  // message before media screening; without it the client never trims replayed images.
+  /\binput rejected by content safety screening\b/i,
 ]
 
 const exclusions = [

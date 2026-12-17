@@ -137,6 +137,9 @@ describe("provider error classification", () => {
       "Too much media: 0 document pages + 102 images > 100",
       "too many images and documents: 104 + 1 > 100",
       "too much media",
+      // NVIDIA's gateway reports a per-model image-count cap with this catch-all 422
+      // message before media screening; without it the client never trims replayed images.
+      "input rejected by content safety screening",
     ]
     for (const message of mediaFailures) {
       expect(classifyProviderFailure({ message, status: 400 })).toMatchObject({
