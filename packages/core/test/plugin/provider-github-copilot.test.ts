@@ -999,6 +999,78 @@ describe("GithubCopilotPlugin", () => {
     }),
   )
 
+  it.effect("routes Auto with synthetic text when a /goal session has no user message", () =>
+    Effect.gen(function* () {
+      const picks: unknown[] = []
+      const state = { listed: false }
+      const api = HttpClient.make((request) =>
+        Effect.sync(() => {
+          if (request.url.endsWith("/copilot_internal/user"))
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+          if (request.url.endsWith("/meta")) {
+            state.listed = true
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 403 }))
+          }
+          if (request.url.endsWith("/models"))
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                data: [
+                  {
+                    id: "routed",
+                    name: "Routed",
+                    version: "routed",
+                    model_picker_enabled: false,
+                    auto: true,
+                    billing: { restricted_to: ["free"] },
+                    capabilities: {
+                      family: "routed",
+                      limits: { max_prompt_tokens: 128_000, max_output_tokens: 64_000 },
+                      supports: { tool_calls: true },
+                    },
+                  },
+                ],
+              }),
+            )
+          const body =
+            request.body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(request.body.body)) : null
+          picks.push(body)
+          // Copilot's /auto router rejects an empty prompt with 400.
+          return HttpClientResponse.fromWeb(
+            request,
+            body?.prompt
+              ? Response.json({
+                  selected_model: { id: "routed" },
+                  session_token: "tier-token",
+                  expires_at: 4_000_000_000,
+                })
+              : new Response(null, { status: 400 }),
+          )
+        }),
+      )
+      yield* connect({ apiEndpoint: "https://copilot.test" })
+      yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, api))
+      yield* advance(() => state.listed)
+      yield* drain
+      const ids = yield* sessions()
+      const session = yield* Session.Service
+      yield* session.synthetic({ sessionID: ids.parent, text: "Reply with only: pong", resume: false })
+      const hooks = yield* PluginHooks.Service
+      const resolved = yield* hooks.trigger("session", "experimental.model.resolve", {
+        sessionID: ids.parent,
+        agent: Agent.ID.make("build"),
+        kind: "primary",
+        model: Model.Ref.make({
+          providerID: Provider.ID.githubCopilot,
+          id: Model.ID.make("auto"),
+          variant: Model.VariantID.make("intelligence"),
+        }),
+      })
+      expect(resolved.model.id).toBe(Model.ID.make("routed"))
+      expect(picks).toEqual([{ prompt: "Reply with only: pong", tier: "intelligence" }])
+    }),
+  )
+
   it.effect("disables gpt-5-chat-latest before Copilot language selection", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service

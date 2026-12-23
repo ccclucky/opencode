@@ -387,8 +387,14 @@ export const GithubCopilotPlugin = define({
     ) {
       const loaded = discovered.current
       if (!loaded.baseURL || !loaded.token || !loaded.models) return
-      const user = yield* ctx.session.context({ sessionID }).pipe(
-        Effect.map((messages) => messages.findLast((message) => message.type === "user")),
+      // /goal sessions contain only synthetic messages; Copilot's /auto router rejects an empty prompt (400).
+      // Prefer the latest user prompt and fall back to synthetic text so routing still has a prompt.
+      const prompt = yield* ctx.session.context({ sessionID }).pipe(
+        Effect.map(
+          (messages) =>
+            messages.findLast((message) => message.type === "user") ??
+            messages.findLast((message) => message.type === "synthetic"),
+        ),
         Effect.orElseSucceed(() => undefined),
       )
       const headers = (yield* providers.get(Provider.ID.githubCopilot))?.headers ?? {}
@@ -402,8 +408,10 @@ export const GithubCopilotPlugin = define({
               "X-GitHub-Api-Version": apiVersion,
             }),
             HttpClientRequest.bodyJsonUnsafe({
-              prompt: user?.text ?? "",
-              ...(user?.files?.some((file) => file.mime.startsWith("image/")) ? { has_image: true } : {}),
+              prompt: prompt?.text ?? "",
+              ...(prompt?.type === "user" && prompt.files?.some((file) => file.mime.startsWith("image/"))
+                ? { has_image: true }
+                : {}),
               ...(tier ? { tier } : {}),
             }),
           ),
