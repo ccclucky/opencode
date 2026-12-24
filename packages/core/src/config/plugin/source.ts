@@ -3,6 +3,7 @@ export * as ConfigPluginSource from "./source.js"
 import { Directory, Document, type Entry } from "@opencode/schema/config"
 import { ConfigPlugin } from "@opencode/schema/config/plugin"
 import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 import { containsDirectory, sameDirectory } from "@opencode/util/path"
 import { Host } from "@opencode/plugin/host"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -40,6 +41,7 @@ export const layer = Layer.effect(
     const config = yield* Config.Service
     const watcher = yield* Watcher.Service
     const fs = yield* FSUtil.Service
+    const global = yield* Global.Service
     const location = yield* Location.Service
     const configuredChanges = yield* PubSub.unbounded<void>()
     const watched = new Set<string>()
@@ -77,7 +79,7 @@ export const layer = Layer.effect(
     return Service.of({
       operations: Effect.fn("ConfigPluginSource.operations")(function* () {
         const entries = yield* config.entries()
-        const operations = yield* scan(fs, location, entries)
+        const operations = yield* scan(fs, location, global.home, entries)
         yield* watchConfiguredSources(entries, operations)
         return operations
       }),
@@ -100,7 +102,7 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Config.node, FSUtil.node, Watcher.node, Location.node],
+  deps: [Config.node, FSUtil.node, Watcher.node, Location.node, Global.node],
 })
 
 export const empty = makeLocationNode({
@@ -124,9 +126,20 @@ function parse(input: ConfigPlugin.Plugin): Operation {
   return { type: "remove", target: input.slice(1) }
 }
 
+// Expand `~` in configured plugin paths before the local/absolute checks. npm-package-arg
+// expands `~` only in its own fetchSpec, so leaving it unexpanded sends a local folder
+// through the npm installer (which fails without package.json) and through update checks.
+function expandHome(value: string, home: string) {
+  if (value === "~") return home
+  if (value.startsWith("~/") || (process.platform === "win32" && value.startsWith("~\\")))
+    return path.join(home, value.slice(2))
+  return value
+}
+
 const scan = Effect.fn("ConfigPluginSource.scan")(function* (
   fs: FSUtil.Interface,
   location: Location.Interface,
+  home: string,
   entries: readonly Entry[],
 ) {
   const discovered = yield* Effect.forEach(
@@ -142,13 +155,14 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
     .filter((entry): entry is Document => entry.type === "document")
     .flatMap((entry) =>
       (entry.info.plugins ?? []).map(parse).map((operation) => {
-        if (operation.type === "remove") return operation
+        const expanded = expandHome(operation.target, home)
+        if (operation.type === "remove") return { ...operation, target: expanded }
         const directory = entry.path ? path.dirname(entry.path) : location.directory
-        const target = operation.target.startsWith("file://")
-          ? fileURLToPath(operation.target)
-          : operation.target.startsWith("./") || operation.target.startsWith("../")
-            ? path.resolve(directory, operation.target)
-            : operation.target
+        const target = expanded.startsWith("file://")
+          ? fileURLToPath(expanded)
+          : expanded.startsWith("./") || expanded.startsWith("../")
+            ? path.resolve(directory, expanded)
+            : expanded
         return { ...operation, target }
       }),
     )
