@@ -94,6 +94,22 @@ describe("RequestExecutor", () => {
       ).toMatchObject({ _tag: "RateLimit", retryAfterMs: 3000 })
       expect(
         RequestExecutor.httpFailure({
+          message: "Negative retry-after-ms",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after-ms": "-1", "retry-after": "60" },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: 60000 })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Explicit zero retry-after-ms",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after-ms": "0", "retry-after": "60" },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: 0 })
+      expect(
+        RequestExecutor.httpFailure({
           message: "Whitespace retry-after",
           url: request.url,
           status: 429,
