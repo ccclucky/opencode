@@ -1,4 +1,4 @@
-import { Effect, Option, Schema, SchemaGetter, SchemaIssue } from "effect"
+import { Effect, Option, Schema, SchemaGetter, SchemaIssue, Stream } from "effect"
 import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { HttpTransport } from "../route/transport/http.js"
@@ -1220,20 +1220,21 @@ const reasoningMetadata = (
   },
 })
 
+const providerError = (error: NonNullable<OpenAIChatEvent["error"]>, raw: unknown) => {
+  const code = typeof error === "string" ? undefined : error.code
+  return new AIError({
+    reason: classifyProviderFailure({
+      message: typeof error === "string" ? error : (error.message ?? "OpenAI Chat stream error"),
+      status: typeof code === "number" && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined,
+      rawBody: ProviderShared.encodeJson(raw),
+    }),
+  })
+}
+
 const step = (state: ParserState, event: OpenAIChatEvent) =>
   Effect.gen(function* () {
     const error = event.error
-    if (error != null) {
-      const body = ProviderShared.encodeJson(event)
-      const code = typeof error === "string" ? undefined : error.code
-      return yield* new AIError({
-        reason: classifyProviderFailure({
-          message: typeof error === "string" ? error : (error.message ?? "OpenAI Chat stream error"),
-          status: typeof code === "number" && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined,
-          rawBody: body,
-        }),
-      })
-    }
+    if (error != null) return yield* providerError(error, event)
     const events: StreamEvent[] = []
     const choice = event.choices?.[0]
     // Moonshot (and a few other OpenAI-compatible providers) attach usage to
@@ -1529,7 +1530,54 @@ export const protocol = Protocol.make({
   },
 })
 
-export const framing = Framing.sseWithDone
+// Some OpenAI-compatible gateways answer HTTP 200 with a plain JSON error document
+// (`{"error":{...}}`, `content-type: application/json`) instead of an SSE stream. SSE
+// framing never emits a frame for that body, so the parser only saw an empty stream and
+// reported a missing finish_reason, losing the provider's error. When the body produced
+// no SSE frame at all, recover the whole document as one frame so the event schema and
+// `step` classify it like any streamed error event. SSE bodies always produce frames or
+// start with `data:`/event fields, so they never reach this fallback.
+const isErrorDocument = (text: string) => {
+  const trimmed = text.trimStart()
+  if (!trimmed.startsWith("{")) return false
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && "error" in parsed
+  } catch {
+    return false
+  }
+}
+
+const frame = (bytes: Parameters<Framing.Definition<string>["frame"]>[0]) =>
+  Stream.suspend(() => {
+    // The body is decoded once, then replayed per chunk through SSE framing. A
+    // single chunk of the JSON error document emits no SSE frame, and no SSE frame
+    // anywhere means the body was not an event stream.
+    const chunks: string[] = []
+    const encoder = new TextEncoder()
+    let frames = 0
+    const source = bytes.pipe(
+      Stream.decodeText(),
+      Stream.tap((chunk) => Effect.sync(() => chunks.push(chunk))),
+      Stream.mapEffect((chunk) =>
+        Framing.sseWithDone.frame(Stream.make(encoder.encode(chunk))).pipe(
+          Stream.tap(() => Effect.sync(() => frames++)),
+          Stream.runCollect,
+        ),
+      ),
+      Stream.flattenArray,
+    )
+    return Stream.concat(
+      source,
+      Stream.suspend(() => {
+        if (frames > 0 || chunks.length === 0) return Stream.empty
+        const text = chunks.join("")
+        return isErrorDocument(text) ? Stream.make(text) : Stream.empty
+      }),
+    )
+  })
+
+export const framing: Framing.Definition<string> = { frame }
 export const httpTransport = HttpTransport.sseJson.with<OpenAIChatBody>().with({ framing })
 
 /** The Chat Completions API, which any host binds with its own base URL and auth. */

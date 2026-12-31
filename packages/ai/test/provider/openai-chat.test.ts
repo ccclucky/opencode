@@ -22,7 +22,7 @@ import { ProviderShared } from "../../src/protocols/shared.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
-import { dynamicResponse, fixedResponse, systemError, truncatedStream } from "../lib/http.js"
+import { dynamicResponse, fixedResponse, observe, systemError, truncatedStream, type Call } from "../lib/http.js"
 import { deltaChunk, usageChunk } from "../lib/openai-chunks.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse, responseOf } from "../lib/response.js"
@@ -2828,6 +2828,85 @@ describe("OpenAI Chat route", () => {
 
       expect(error).toBeInstanceOf(AIError)
       expect(error).toMatchObject({ reason: { _tag: "InvalidRequest" }, message: "Bad request" })
+    }),
+  )
+
+  it.effect("classifies a JSON error document sent with HTTP 200 instead of an SSE stream", () =>
+    Effect.gen(function* () {
+      const calls: Call[] = []
+      const error = yield* ai.generate(request).pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            observe(calls, input).pipe(
+              Effect.as(
+                input.respond(
+                  JSON.stringify({
+                    error: {
+                      message: "Request payload too large for this model.",
+                      type: "invalid_request_error",
+                      code: "request_too_large",
+                    },
+                  }),
+                  { headers: { "content-type": "application/json" } },
+                ),
+              ),
+            ),
+          ),
+        ),
+        Effect.flip,
+      )
+
+      expect(calls).toHaveLength(1)
+      expect(error).toMatchObject({
+        reason: { _tag: "PayloadTooLarge" },
+        message: "Request payload too large for this model.",
+      })
+      expect(decodeJson(error.reason.body ?? "")).toEqual({
+        error: {
+          message: "Request payload too large for this model.",
+          type: "invalid_request_error",
+          code: "request_too_large",
+        },
+      })
+    }),
+  )
+
+  it.effect("recovers a chunked JSON error document sent with HTTP 200", () =>
+    Effect.gen(function* () {
+      const body = new TextEncoder().encode(
+        JSON.stringify({ error: { message: "Rate limit exceeded", type: "rate_limit_error", code: 429 } }),
+      )
+      const error = yield* ai.generate(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(body.slice(0, 10))
+                controller.enqueue(body.slice(10))
+                controller.close()
+              },
+            }),
+            { headers: { "content-type": "application/json" } },
+          ),
+        ),
+        Effect.flip,
+      )
+
+      expect(error).toMatchObject({ reason: { _tag: "RateLimit" }, message: "Rate limit exceeded" })
+    }),
+  )
+
+  it.effect("keeps an interrupted SSE stream without finish_reason as incomplete-stream", () =>
+    Effect.gen(function* () {
+      const error = yield* ai.generate(request).pipe(
+        Effect.provide(fixedResponse(sseEvents(deltaChunk({ role: "assistant", content: "Hel" })))),
+        Effect.flip,
+      )
+
+      expect(error).toMatchObject({
+        reason: { _tag: "Provider", problem: "incomplete-stream" },
+        message: "OpenAI Chat stream ended without finish_reason",
+      })
     }),
   )
 
